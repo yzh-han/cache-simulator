@@ -1,0 +1,1250 @@
+<?xml version="1.0" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg version="1.1" width="1200" height="294" onload="init(evt)" viewBox="0 0 1200 294" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<!-- Flame graph stack visualization. See https://github.com/brendangregg/FlameGraph for latest version, and http://www.brendangregg.com/flamegraphs.html for examples. -->
+<!-- NOTES:  -->
+<defs>
+	<linearGradient id="background" y1="0" y2="1" x1="0" x2="0" >
+		<stop stop-color="#eeeeee" offset="5%" />
+		<stop stop-color="#eeeeb0" offset="95%" />
+	</linearGradient>
+</defs>
+<style type="text/css">
+	text { font-family:Verdana; font-size:12px; fill:rgb(0,0,0); }
+	#search, #ignorecase { opacity:0.1; cursor:pointer; }
+	#search:hover, #search.show, #ignorecase:hover, #ignorecase.show { opacity:1; }
+	#subtitle { text-anchor:middle; font-color:rgb(160,160,160); }
+	#title { text-anchor:middle; font-size:17px}
+	#unzoom { cursor:pointer; }
+	#frames > *:hover { stroke:black; stroke-width:0.5; cursor:pointer; }
+	.hide { display:none; }
+	.parent { opacity:0.5; }
+</style>
+<script type="text/ecmascript">
+<![CDATA[
+	"use strict";
+	var details, searchbtn, unzoombtn, matchedtxt, svg, searching, currentSearchTerm, ignorecase, ignorecaseBtn;
+	function init(evt) {
+		details = document.getElementById("details").firstChild;
+		searchbtn = document.getElementById("search");
+		ignorecaseBtn = document.getElementById("ignorecase");
+		unzoombtn = document.getElementById("unzoom");
+		matchedtxt = document.getElementById("matched");
+		svg = document.getElementsByTagName("svg")[0];
+		searching = 0;
+		currentSearchTerm = null;
+
+		// use GET parameters to restore a flamegraphs state.
+		var params = get_params();
+		if (params.x && params.y)
+			zoom(find_group(document.querySelector('[x="' + params.x + '"][y="' + params.y + '"]')));
+                if (params.s) search(params.s);
+	}
+
+	// event listeners
+	window.addEventListener("click", function(e) {
+		var target = find_group(e.target);
+		if (target) {
+			if (target.nodeName == "a") {
+				if (e.ctrlKey === false) return;
+				e.preventDefault();
+			}
+			if (target.classList.contains("parent")) unzoom(true);
+			zoom(target);
+			if (!document.querySelector('.parent')) {
+				// we have basically done a clearzoom so clear the url
+				var params = get_params();
+				if (params.x) delete params.x;
+				if (params.y) delete params.y;
+				history.replaceState(null, null, parse_params(params));
+				unzoombtn.classList.add("hide");
+				return;
+			}
+
+			// set parameters for zoom state
+			var el = target.querySelector("rect");
+			if (el && el.attributes && el.attributes.y && el.attributes._orig_x) {
+				var params = get_params()
+				params.x = el.attributes._orig_x.value;
+				params.y = el.attributes.y.value;
+				history.replaceState(null, null, parse_params(params));
+			}
+		}
+		else if (e.target.id == "unzoom") clearzoom();
+		else if (e.target.id == "search") search_prompt();
+		else if (e.target.id == "ignorecase") toggle_ignorecase();
+	}, false)
+
+	// mouse-over for info
+	// show
+	window.addEventListener("mouseover", function(e) {
+		var target = find_group(e.target);
+		if (target) details.nodeValue = "Function: " + g_to_text(target);
+	}, false)
+
+	// clear
+	window.addEventListener("mouseout", function(e) {
+		var target = find_group(e.target);
+		if (target) details.nodeValue = ' ';
+	}, false)
+
+	// ctrl-F for search
+	// ctrl-I to toggle case-sensitive search
+	window.addEventListener("keydown",function (e) {
+		if (e.keyCode === 114 || (e.ctrlKey && e.keyCode === 70)) {
+			e.preventDefault();
+			search_prompt();
+		}
+		else if (e.ctrlKey && e.keyCode === 73) {
+			e.preventDefault();
+			toggle_ignorecase();
+		}
+	}, false)
+
+	// functions
+	function get_params() {
+		var params = {};
+		var paramsarr = window.location.search.substr(1).split('&');
+		for (var i = 0; i < paramsarr.length; ++i) {
+			var tmp = paramsarr[i].split("=");
+			if (!tmp[0] || !tmp[1]) continue;
+			params[tmp[0]]  = decodeURIComponent(tmp[1]);
+		}
+		return params;
+	}
+	function parse_params(params) {
+		var uri = "?";
+		for (var key in params) {
+			uri += key + '=' + encodeURIComponent(params[key]) + '&';
+		}
+		if (uri.slice(-1) == "&")
+			uri = uri.substring(0, uri.length - 1);
+		if (uri == '?')
+			uri = window.location.href.split('?')[0];
+		return uri;
+	}
+	function find_child(node, selector) {
+		var children = node.querySelectorAll(selector);
+		if (children.length) return children[0];
+	}
+	function find_group(node) {
+		var parent = node.parentElement;
+		if (!parent) return;
+		if (parent.id == "frames") return node;
+		return find_group(parent);
+	}
+	function orig_save(e, attr, val) {
+		if (e.attributes["_orig_" + attr] != undefined) return;
+		if (e.attributes[attr] == undefined) return;
+		if (val == undefined) val = e.attributes[attr].value;
+		e.setAttribute("_orig_" + attr, val);
+	}
+	function orig_load(e, attr) {
+		if (e.attributes["_orig_"+attr] == undefined) return;
+		e.attributes[attr].value = e.attributes["_orig_" + attr].value;
+		e.removeAttribute("_orig_"+attr);
+	}
+	function g_to_text(e) {
+		var text = find_child(e, "title").firstChild.nodeValue;
+		return (text)
+	}
+	function g_to_func(e) {
+		var func = g_to_text(e);
+		// if there's any manipulation we want to do to the function
+		// name before it's searched, do it here before returning.
+		return (func);
+	}
+	function update_text(e) {
+		var r = find_child(e, "rect");
+		var t = find_child(e, "text");
+		var w = parseFloat(r.attributes.width.value) -3;
+		var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+		t.attributes.x.value = parseFloat(r.attributes.x.value) + 3;
+
+		// Smaller than this size won't fit anything
+		if (w < 2 * 12 * 0.59) {
+			t.textContent = "";
+			return;
+		}
+
+		t.textContent = txt;
+		var sl = t.getSubStringLength(0, txt.length);
+		// check if only whitespace or if we can fit the entire string into width w
+		if (/^ *$/.test(txt) || sl < w)
+			return;
+
+		// this isn't perfect, but gives a good starting point
+		// and avoids calling getSubStringLength too often
+		var start = Math.floor((w/sl) * txt.length);
+		for (var x = start; x > 0; x = x-2) {
+			if (t.getSubStringLength(0, x + 2) <= w) {
+				t.textContent = txt.substring(0, x) + "..";
+				return;
+			}
+		}
+		t.textContent = "";
+	}
+
+	// zoom
+	function zoom_reset(e) {
+		if (e.attributes != undefined) {
+			orig_load(e, "x");
+			orig_load(e, "width");
+		}
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_reset(c[i]);
+		}
+	}
+	function zoom_child(e, x, ratio) {
+		if (e.attributes != undefined) {
+			if (e.attributes.x != undefined) {
+				orig_save(e, "x");
+				e.attributes.x.value = (parseFloat(e.attributes.x.value) - x - 10) * ratio + 10;
+				if (e.tagName == "text")
+					e.attributes.x.value = find_child(e.parentNode, "rect[x]").attributes.x.value + 3;
+			}
+			if (e.attributes.width != undefined) {
+				orig_save(e, "width");
+				e.attributes.width.value = parseFloat(e.attributes.width.value) * ratio;
+			}
+		}
+
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_child(c[i], x - 10, ratio);
+		}
+	}
+	function zoom_parent(e) {
+		if (e.attributes) {
+			if (e.attributes.x != undefined) {
+				orig_save(e, "x");
+				e.attributes.x.value = 10;
+			}
+			if (e.attributes.width != undefined) {
+				orig_save(e, "width");
+				e.attributes.width.value = parseInt(svg.width.baseVal.value) - (10 * 2);
+			}
+		}
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_parent(c[i]);
+		}
+	}
+	function zoom(node) {
+		var attr = find_child(node, "rect").attributes;
+		var width = parseFloat(attr.width.value);
+		var xmin = parseFloat(attr.x.value);
+		var xmax = parseFloat(xmin + width);
+		var ymin = parseFloat(attr.y.value);
+		var ratio = (svg.width.baseVal.value - 2 * 10) / width;
+
+		// XXX: Workaround for JavaScript float issues (fix me)
+		var fudge = 0.0001;
+
+		unzoombtn.classList.remove("hide");
+
+		var el = document.getElementById("frames").children;
+		for (var i = 0; i < el.length; i++) {
+			var e = el[i];
+			var a = find_child(e, "rect").attributes;
+			var ex = parseFloat(a.x.value);
+			var ew = parseFloat(a.width.value);
+			var upstack;
+			// Is it an ancestor
+			if (0 == 0) {
+				upstack = parseFloat(a.y.value) > ymin;
+			} else {
+				upstack = parseFloat(a.y.value) < ymin;
+			}
+			if (upstack) {
+				// Direct ancestor
+				if (ex <= xmin && (ex+ew+fudge) >= xmax) {
+					e.classList.add("parent");
+					zoom_parent(e);
+					update_text(e);
+				}
+				// not in current path
+				else
+					e.classList.add("hide");
+			}
+			// Children maybe
+			else {
+				// no common path
+				if (ex < xmin || ex + fudge >= xmax) {
+					e.classList.add("hide");
+				}
+				else {
+					zoom_child(e, xmin, ratio);
+					update_text(e);
+				}
+			}
+		}
+		search();
+	}
+	function unzoom(dont_update_text) {
+		unzoombtn.classList.add("hide");
+		var el = document.getElementById("frames").children;
+		for(var i = 0; i < el.length; i++) {
+			el[i].classList.remove("parent");
+			el[i].classList.remove("hide");
+			zoom_reset(el[i]);
+			if(!dont_update_text) update_text(el[i]);
+		}
+		search();
+	}
+	function clearzoom() {
+		unzoom();
+
+		// remove zoom state
+		var params = get_params();
+		if (params.x) delete params.x;
+		if (params.y) delete params.y;
+		history.replaceState(null, null, parse_params(params));
+	}
+
+	// search
+	function toggle_ignorecase() {
+		ignorecase = !ignorecase;
+		if (ignorecase) {
+			ignorecaseBtn.classList.add("show");
+		} else {
+			ignorecaseBtn.classList.remove("show");
+		}
+		reset_search();
+		search();
+	}
+	function reset_search() {
+		var el = document.querySelectorAll("#frames rect");
+		for (var i = 0; i < el.length; i++) {
+			orig_load(el[i], "fill")
+		}
+		var params = get_params();
+		delete params.s;
+		history.replaceState(null, null, parse_params(params));
+	}
+	function search_prompt() {
+		if (!searching) {
+			var term = prompt("Enter a search term (regexp " +
+			    "allowed, eg: ^ext4_)"
+			    + (ignorecase ? ", ignoring case" : "")
+			    + "\nPress Ctrl-i to toggle case sensitivity", "");
+			if (term != null) search(term);
+		} else {
+			reset_search();
+			searching = 0;
+			currentSearchTerm = null;
+			searchbtn.classList.remove("show");
+			searchbtn.firstChild.nodeValue = "Search"
+			matchedtxt.classList.add("hide");
+			matchedtxt.firstChild.nodeValue = ""
+		}
+	}
+	function search(term) {
+		if (term) currentSearchTerm = term;
+		if (currentSearchTerm === null) return;
+
+		var re = new RegExp(currentSearchTerm, ignorecase ? 'i' : '');
+		var el = document.getElementById("frames").children;
+		var matches = new Object();
+		var maxwidth = 0;
+		for (var i = 0; i < el.length; i++) {
+			var e = el[i];
+			var func = g_to_func(e);
+			var rect = find_child(e, "rect");
+			if (func == null || rect == null)
+				continue;
+
+			// Save max width. Only works as we have a root frame
+			var w = parseFloat(rect.attributes.width.value);
+			if (w > maxwidth)
+				maxwidth = w;
+
+			if (func.match(re)) {
+				// highlight
+				var x = parseFloat(rect.attributes.x.value);
+				orig_save(rect, "fill");
+				rect.attributes.fill.value = "rgb(230,0,230)";
+
+				// remember matches
+				if (matches[x] == undefined) {
+					matches[x] = w;
+				} else {
+					if (w > matches[x]) {
+						// overwrite with parent
+						matches[x] = w;
+					}
+				}
+				searching = 1;
+			}
+		}
+		if (!searching)
+			return;
+		var params = get_params();
+		params.s = currentSearchTerm;
+		history.replaceState(null, null, parse_params(params));
+
+		searchbtn.classList.add("show");
+		searchbtn.firstChild.nodeValue = "Reset Search";
+
+		// calculate percent matched, excluding vertical overlap
+		var count = 0;
+		var lastx = -1;
+		var lastw = 0;
+		var keys = Array();
+		for (k in matches) {
+			if (matches.hasOwnProperty(k))
+				keys.push(k);
+		}
+		// sort the matched frames by their x location
+		// ascending, then width descending
+		keys.sort(function(a, b){
+			return a - b;
+		});
+		// Step through frames saving only the biggest bottom-up frames
+		// thanks to the sort order. This relies on the tree property
+		// where children are always smaller than their parents.
+		var fudge = 0.0001;	// JavaScript floating point
+		for (var k in keys) {
+			var x = parseFloat(keys[k]);
+			var w = matches[keys[k]];
+			if (x >= lastx + lastw - fudge) {
+				count += w;
+				lastx = x;
+				lastw = w;
+			}
+		}
+		// display matched percent
+		matchedtxt.classList.remove("hide");
+		var pct = 100 * count / maxwidth;
+		if (pct != 100) pct = pct.toFixed(1)
+		matchedtxt.firstChild.nodeValue = "Matched: " + pct + "%";
+	}
+]]>
+</script>
+<rect x="0.0" y="0" width="1200.0" height="294.0" fill="url(#background)"  />
+<text id="title" x="600.00" y="24" >Flame Graph</text>
+<text id="details" x="10.00" y="277" > </text>
+<text id="unzoom" x="10.00" y="24" class="hide">Reset Zoom</text>
+<text id="search" x="1090.00" y="24" >Search</text>
+<text id="ignorecase" x="1174.00" y="24" >ic</text>
+<text id="matched" x="1090.00" y="277" > </text>
+<g id="frames">
+<g >
+<title>_ZSt3decRSt8ios_base (744,748,111 samples, 1.72%)</title><rect x="1011.5" y="165" width="20.3" height="15.0" fill="rgb(231,122,29)" rx="2" ry="2" />
+<text  x="1014.50" y="175.5" ></text>
+</g>
+<g >
+<title>_int_free (43,822,307 samples, 0.10%)</title><rect x="1171.5" y="213" width="1.2" height="15.0" fill="rgb(247,196,46)" rx="2" ry="2" />
+<text  x="1174.51" y="223.5" ></text>
+</g>
+<g >
+<title>_ZNSt9basic_iosIcSt11char_traitsIcEE15_M_cache_localeERKSt6locale (43,761,439 samples, 0.10%)</title><rect x="722.1" y="165" width="1.2" height="15.0" fill="rgb(251,215,51)" rx="2" ry="2" />
+<text  x="725.07" y="175.5" ></text>
+</g>
+<g >
+<title>_ZNSt8ios_base4setfESt13_Ios_FmtflagsS0_ (526,548,374 samples, 1.22%)</title><rect x="1012.7" y="149" width="14.4" height="15.0" fill="rgb(227,104,25)" rx="2" ry="2" />
+<text  x="1015.70" y="159.5" ></text>
+</g>
+<g >
+<title>pthread_once@GLIBC_2.2.5 (87,526,054 samples, 0.20%)</title><rect x="749.6" y="197" width="2.4" height="15.0" fill="rgb(233,133,31)" rx="2" ry="2" />
+<text  x="752.60" y="207.5" ></text>
+</g>
+<g >
+<title>_ZStaNRSt13_Ios_FmtflagsS_ (87,894,947 samples, 0.20%)</title><rect x="1072.6" y="149" width="2.4" height="15.0" fill="rgb(235,139,33)" rx="2" ry="2" />
+<text  x="1075.58" y="159.5" ></text>
+</g>
+<g >
+<title>_ZSt9has_facetISt7num_putIcSt19ostreambuf_iteratorIcSt11char_traitsIcEEEEbRKSt6locale@plt (43,919,690 samples, 0.10%)</title><rect x="66.2" y="181" width="1.2" height="15.0" fill="rgb(248,201,48)" rx="2" ry="2" />
+<text  x="69.23" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNK5Cache22getAddrAccessLineStartEm (43,622,083 samples, 0.10%)</title><rect x="893.1" y="133" width="1.1" height="15.0" fill="rgb(235,141,33)" rx="2" ry="2" />
+<text  x="896.05" y="143.5" ></text>
+</g>
+<g >
+<title>_ZNSt7__cxx1119basic_istringstreamIcSt11char_traitsIcESaIcEEC1ERKNS_12basic_stringIcS2_S3_EESt13_Ios_Openmode (307,553,974 samples, 0.71%)</title><rect x="1100.0" y="181" width="8.4" height="15.0" fill="rgb(227,104,24)" rx="2" ry="2" />
+<text  x="1103.01" y="191.5" ></text>
+</g>
+<g >
+<title>pthread_once@plt (43,971,767 samples, 0.10%)</title><rect x="752.0" y="197" width="1.2" height="15.0" fill="rgb(240,161,38)" rx="2" ry="2" />
+<text  x="754.99" y="207.5" ></text>
+</g>
+<g >
+<title>_ZSt3getILm0EJP5CacheSt14default_deleteIS0_EEERKNSt13tuple_elementIXT_ESt5tupleIJDpT0_EEE4typeERKS8_ (87,511,625 samples, 0.20%)</title><rect x="859.5" y="85" width="2.4" height="15.0" fill="rgb(205,3,0)" rx="2" ry="2" />
+<text  x="862.53" y="95.5" ></text>
+</g>
+<g >
+<title>_ZNKSt6vectorI4LineSaIS0_EE4sizeEv (42,327,772 samples, 0.10%)</title><rect x="869.1" y="101" width="1.2" height="15.0" fill="rgb(207,11,2)" rx="2" ry="2" />
+<text  x="872.12" y="111.5" ></text>
+</g>
+<g >
+<title>_ZNKSt10unique_ptrI5CacheSt14default_deleteIS0_EEptEv (699,991,659 samples, 1.62%)</title><rect x="899.0" y="165" width="19.1" height="15.0" fill="rgb(232,125,30)" rx="2" ry="2" />
+<text  x="902.03" y="175.5" ></text>
+</g>
+<g >
+<title>_ZNK5Cache8getIndexEm (87,842,866 samples, 0.20%)</title><rect x="851.2" y="133" width="2.3" height="15.0" fill="rgb(229,114,27)" rx="2" ry="2" />
+<text  x="854.15" y="143.5" ></text>
+</g>
+<g >
+<title>_ZNSt7__cxx1119basic_istringstreamIcSt11char_traitsIcESaIcEED1Ev (261,328,124 samples, 0.60%)</title><rect x="1108.4" y="181" width="7.1" height="15.0" fill="rgb(244,183,43)" rx="2" ry="2" />
+<text  x="1111.40" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNSt8ios_base7_M_initEv (43,890,492 samples, 0.10%)</title><rect x="723.3" y="197" width="1.2" height="15.0" fill="rgb(205,3,0)" rx="2" ry="2" />
+<text  x="726.26" y="207.5" ></text>
+</g>
+<g >
+<title>pthread_once@GLIBC_2.2.5 (87,904,940 samples, 0.20%)</title><rect x="1165.5" y="181" width="2.4" height="15.0" fill="rgb(233,133,31)" rx="2" ry="2" />
+<text  x="1168.51" y="191.5" ></text>
+</g>
+<g >
+<title>_ZSt9use_facetISt7num_putIcSt19ostreambuf_iteratorIcSt11char_traitsIcEEEERKT_RKSt6locale (175,241,848 samples, 0.41%)</title><rect x="78.2" y="181" width="4.8" height="15.0" fill="rgb(235,139,33)" rx="2" ry="2" />
+<text  x="81.19" y="191.5" ></text>
+</g>
+<g >
+<title>main.out (43,208,674,520 samples, 100.00%)</title><rect x="10.0" y="229" width="1180.0" height="15.0" fill="rgb(224,90,21)" rx="2" ry="2" />
+<text  x="13.00" y="239.5" >main.out</text>
+</g>
+<g >
+<title>_ZNKSt10unique_ptrI5CacheSt14default_deleteIS0_EEcvbEv (307,328,168 samples, 0.71%)</title><rect x="881.1" y="117" width="8.4" height="15.0" fill="rgb(220,70,16)" rx="2" ry="2" />
+<text  x="884.07" y="127.5" ></text>
+</g>
+<g >
+<title>_ZN5Cache6accessEmm (43,856,251 samples, 0.10%)</title><rect x="891.9" y="133" width="1.2" height="15.0" fill="rgb(252,217,52)" rx="2" ry="2" />
+<text  x="894.86" y="143.5" ></text>
+</g>
+<g >
+<title>_ZSt7getlineIcSt11char_traitsIcESaIcEERSt13basic_istreamIT_T0_ES7_RNSt7__cxx1112basic_stringIS4_S5_T1_EE (87,844,561 samples, 0.20%)</title><rect x="1147.5" y="181" width="2.4" height="15.0" fill="rgb(222,82,19)" rx="2" ry="2" />
+<text  x="1150.52" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNSt8ios_base7_M_initEv@plt (43,957,463 samples, 0.10%)</title><rect x="720.9" y="165" width="1.2" height="15.0" fill="rgb(221,77,18)" rx="2" ry="2" />
+<text  x="723.87" y="175.5" ></text>
+</g>
+<g >
+<title>_ZNKSt10unique_ptrI5CacheSt14default_deleteIS0_EE3getEv (482,952,330 samples, 1.12%)</title><rect x="902.6" y="149" width="13.2" height="15.0" fill="rgb(208,16,3)" rx="2" ry="2" />
+<text  x="905.62" y="159.5" ></text>
+</g>
+<g >
+<title>_ZNSi6sentryC1ERSib@plt (43,880,129 samples, 0.10%)</title><rect x="997.2" y="181" width="1.2" height="15.0" fill="rgb(221,76,18)" rx="2" ry="2" />
+<text  x="1000.15" y="191.5" ></text>
+</g>
+<g >
+<title>_ZStorSt13_Ios_FmtflagsS_ (43,927,827 samples, 0.10%)</title><rect x="1071.4" y="133" width="1.2" height="15.0" fill="rgb(242,170,40)" rx="2" ry="2" />
+<text  x="1074.38" y="143.5" ></text>
+</g>
+<g >
+<title>_ZNKSt7num_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE6do_getES3_S3_RSt8ios_baseRSt12_Ios_IostateRm (87,940,830 samples, 0.20%)</title><rect x="952.9" y="165" width="2.4" height="15.0" fill="rgb(222,79,19)" rx="2" ry="2" />
+<text  x="955.87" y="175.5" ></text>
+</g>
+<g >
+<title>_ZN5Cache14updateLineMissER4Linem (43,769,401 samples, 0.10%)</title><rect x="878.7" y="117" width="1.2" height="15.0" fill="rgb(251,213,50)" rx="2" ry="2" />
+<text  x="881.67" y="127.5" ></text>
+</g>
+<g >
+<title>_ZSt12__get_helperILm0EP5CacheJSt14default_deleteIS0_EEERKT0_RKSt11_Tuple_implIXT_EJS4_DpT1_EE (87,511,625 samples, 0.20%)</title><rect x="859.5" y="69" width="2.4" height="15.0" fill="rgb(211,28,6)" rx="2" ry="2" />
+<text  x="862.53" y="79.5" ></text>
+</g>
+<g >
+<title>_ZNK5Cache8getIndexEm (87,785,304 samples, 0.20%)</title><rect x="845.2" y="117" width="2.4" height="15.0" fill="rgb(229,114,27)" rx="2" ry="2" />
+<text  x="848.19" y="127.5" ></text>
+</g>
+<g >
+<title>_ZNKSt7num_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE14_M_extract_intImEES3_S3_S3_RSt8ios_baseRSt12_Ios_IostateRT_ (525,003,893 samples, 1.22%)</title><rect x="938.5" y="165" width="14.4" height="15.0" fill="rgb(254,225,53)" rx="2" ry="2" />
+<text  x="941.53" y="175.5" ></text>
+</g>
+<g >
+<title>_ZNSt6vectorI4LineSaIS0_EE2atEm (86,532,436 samples, 0.20%)</title><rect x="848.8" y="117" width="2.4" height="15.0" fill="rgb(248,201,48)" rx="2" ry="2" />
+<text  x="851.79" y="127.5" ></text>
+</g>
+<g >
+<title>_ZNKSt6locale2id5_M_idEv@plt (43,889,453 samples, 0.10%)</title><rect x="937.3" y="165" width="1.2" height="15.0" fill="rgb(234,133,32)" rx="2" ry="2" />
+<text  x="940.33" y="175.5" ></text>
+</g>
+<g >
+<title>_ZSt12__get_helperILm0EP5CacheJSt14default_deleteIS0_EEERKT0_RKSt11_Tuple_implIXT_EJS4_DpT1_EE (219,614,125 samples, 0.51%)</title><rect x="907.4" y="101" width="6.0" height="15.0" fill="rgb(211,28,6)" rx="2" ry="2" />
+<text  x="910.42" y="111.5" ></text>
+</g>
+<g >
+<title>__memchr_evex (175,281,907 samples, 0.41%)</title><rect x="329.4" y="165" width="4.8" height="15.0" fill="rgb(221,76,18)" rx="2" ry="2" />
+<text  x="332.43" y="175.5" ></text>
+</g>
+<g >
+<title>cfree@GLIBC_2.2.5 (263,515,643 samples, 0.61%)</title><rect x="1158.3" y="181" width="7.2" height="15.0" fill="rgb(233,131,31)" rx="2" ry="2" />
+<text  x="1161.31" y="191.5" ></text>
+</g>
+<g >
+<title>_ZSt7getlineIcSt11char_traitsIcESaIcEERSt13basic_istreamIT_T0_ES7_RNSt7__cxx1112basic_stringIS4_S5_T1_EE (87,925,630 samples, 0.20%)</title><rect x="335.4" y="165" width="2.4" height="15.0" fill="rgb(222,82,19)" rx="2" ry="2" />
+<text  x="338.41" y="175.5" ></text>
+</g>
+<g >
+<title>_ZN10__cxxabiv120__si_class_type_infoD0Ev (2,805,214,581 samples, 6.49%)</title><rect x="139.2" y="197" width="76.6" height="15.0" fill="rgb(252,218,52)" rx="2" ry="2" />
+<text  x="142.19" y="207.5" >_ZN10__c..</text>
+</g>
+<g >
+<title>_ZStanSt13_Ios_FmtflagsS_ (131,480,921 samples, 0.30%)</title><rect x="1075.0" y="149" width="3.6" height="15.0" fill="rgb(208,15,3)" rx="2" ry="2" />
+<text  x="1077.98" y="159.5" ></text>
+</g>
+<g >
+<title>_Z3runSt10unique_ptrI5CacheSt14default_deleteIS0_EENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE (6,833,905,938 samples, 15.82%)</title><rect x="803.4" y="181" width="186.6" height="15.0" fill="rgb(249,203,48)" rx="2" ry="2" />
+<text  x="806.36" y="191.5" >_Z3runSt10unique_ptrI5Ca..</text>
+</g>
+<g >
+<title>_int_free (131,345,558 samples, 0.30%)</title><rect x="746.0" y="197" width="3.6" height="15.0" fill="rgb(247,196,46)" rx="2" ry="2" />
+<text  x="749.01" y="207.5" ></text>
+</g>
+<g >
+<title>_ZNSt7__cxx1115basic_stringbufIcSt11char_traitsIcESaIcEE9underflowEv (43,908,779 samples, 0.10%)</title><rect x="696.9" y="165" width="1.2" height="15.0" fill="rgb(207,9,2)" rx="2" ry="2" />
+<text  x="699.95" y="175.5" ></text>
+</g>
+<g >
+<title>_ZNSt8ios_baseC2Ev@plt (42,789,675 samples, 0.10%)</title><rect x="1136.8" y="181" width="1.2" height="15.0" fill="rgb(212,35,8)" rx="2" ry="2" />
+<text  x="1139.79" y="191.5" ></text>
+</g>
+<g >
+<title>_ZSt9use_facetISt7num_putIcSt19ostreambuf_iteratorIcSt11char_traitsIcEEEERKT_RKSt6locale@plt (43,948,782 samples, 0.10%)</title><rect x="83.0" y="181" width="1.2" height="15.0" fill="rgb(251,213,51)" rx="2" ry="2" />
+<text  x="85.98" y="191.5" ></text>
+</g>
+<g >
+<title>_ZSt3getILm0EJP5CacheSt14default_deleteIS0_EEERKNSt13tuple_elementIXT_ESt5tupleIJDpT0_EEE4typeERKS8_ (307,465,269 samples, 0.71%)</title><rect x="905.0" y="117" width="8.4" height="15.0" fill="rgb(205,3,0)" rx="2" ry="2" />
+<text  x="908.02" y="127.5" ></text>
+</g>
+<g >
+<title>_ZNSt8ios_base4setfESt13_Ios_FmtflagsS0_ (131,882,755 samples, 0.31%)</title><rect x="1007.9" y="165" width="3.6" height="15.0" fill="rgb(227,104,25)" rx="2" ry="2" />
+<text  x="1010.90" y="175.5" ></text>
+</g>
+<g >
+<title>_ZN10__cxxabiv121__vmi_class_type_infoD0Ev (1,141,632,991 samples, 2.64%)</title><rect x="215.8" y="197" width="31.2" height="15.0" fill="rgb(222,80,19)" rx="2" ry="2" />
+<text  x="218.80" y="207.5" >_Z..</text>
+</g>
+<g >
+<title>_ZStcoSt13_Ios_Fmtflags (87,394,840 samples, 0.20%)</title><rect x="1065.4" y="133" width="2.4" height="15.0" fill="rgb(238,155,37)" rx="2" ry="2" />
+<text  x="1068.41" y="143.5" ></text>
+</g>
+<g >
+<title>_ZNKSt11__use_cacheISt16__numpunct_cacheIcEEclERKSt6locale (614,725,996 samples, 1.42%)</title><rect x="918.1" y="165" width="16.8" height="15.0" fill="rgb(231,122,29)" rx="2" ry="2" />
+<text  x="921.15" y="175.5" ></text>
+</g>
+<g >
+<title>_ZStoRRSt13_Ios_FmtflagsS_ (131,189,513 samples, 0.30%)</title><rect x="1067.8" y="133" width="3.6" height="15.0" fill="rgb(219,64,15)" rx="2" ry="2" />
+<text  x="1070.79" y="143.5" ></text>
+</g>
+<g >
+<title>[unknown] (87,859,964 samples, 0.20%)</title><rect x="724.5" y="181" width="2.4" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="727.46" y="191.5" ></text>
+</g>
+<g >
+<title>_ZStanSt13_Ios_FmtflagsS_ (43,689,912 samples, 0.10%)</title><rect x="1021.1" y="133" width="1.2" height="15.0" fill="rgb(208,15,3)" rx="2" ry="2" />
+<text  x="1024.08" y="143.5" ></text>
+</g>
+<g >
+<title>_ZStanSt13_Ios_FmtflagsS_ (175,538,405 samples, 0.41%)</title><rect x="1060.6" y="133" width="4.8" height="15.0" fill="rgb(208,15,3)" rx="2" ry="2" />
+<text  x="1063.61" y="143.5" ></text>
+</g>
+<g >
+<title>_ZN5Cache6accessEmm (43,767,857 samples, 0.10%)</title><rect x="990.0" y="181" width="1.2" height="15.0" fill="rgb(252,217,52)" rx="2" ry="2" />
+<text  x="992.99" y="191.5" ></text>
+</g>
+<g >
+<title>pthread_once@plt (87,913,621 samples, 0.20%)</title><rect x="1167.9" y="181" width="2.4" height="15.0" fill="rgb(240,161,38)" rx="2" ry="2" />
+<text  x="1170.91" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNSt10_Head_baseILm0EP5CacheLb0EE7_M_headERKS2_ (43,958,663 samples, 0.10%)</title><rect x="883.5" y="37" width="1.2" height="15.0" fill="rgb(239,159,38)" rx="2" ry="2" />
+<text  x="886.46" y="47.5" ></text>
+</g>
+<g >
+<title>_ZNSt6localeaSERKS_ (43,848,872 samples, 0.10%)</title><rect x="711.3" y="197" width="1.2" height="15.0" fill="rgb(226,99,23)" rx="2" ry="2" />
+<text  x="714.31" y="207.5" ></text>
+</g>
+<g >
+<title>_ZStaNRSt13_Ios_FmtflagsS_ (221,556,610 samples, 0.51%)</title><rect x="1054.6" y="133" width="6.0" height="15.0" fill="rgb(235,139,33)" rx="2" ry="2" />
+<text  x="1057.56" y="143.5" ></text>
+</g>
+<g >
+<title>_ZNSt6localeC1Ev@plt (43,873,356 samples, 0.10%)</title><rect x="1091.7" y="181" width="1.2" height="15.0" fill="rgb(207,13,3)" rx="2" ry="2" />
+<text  x="1094.67" y="191.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,141,632,991 samples, 2.64%)</title><rect x="215.8" y="181" width="31.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="218.80" y="191.5" >[u..</text>
+</g>
+<g >
+<title>_ZNSi6sentryC2ERSib (218,110,432 samples, 0.50%)</title><rect x="998.4" y="181" width="5.9" height="15.0" fill="rgb(249,203,48)" rx="2" ry="2" />
+<text  x="1001.35" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNKSt10unique_ptrI5CacheSt14default_deleteIS0_EEptEv (87,881,645 samples, 0.20%)</title><rect x="991.2" y="181" width="2.4" height="15.0" fill="rgb(232,125,30)" rx="2" ry="2" />
+<text  x="994.19" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNK5Cache22getAddrAccessLineStartEm (43,945,165 samples, 0.10%)</title><rect x="894.2" y="149" width="1.2" height="15.0" fill="rgb(235,141,33)" rx="2" ry="2" />
+<text  x="897.24" y="159.5" ></text>
+</g>
+<g >
+<title>_ZSt12__get_helperILm0EP5CacheJSt14default_deleteIS0_EEERKT0_RKSt11_Tuple_implIXT_EJS4_DpT1_EE (43,954,029 samples, 0.10%)</title><rect x="858.3" y="85" width="1.2" height="15.0" fill="rgb(211,28,6)" rx="2" ry="2" />
+<text  x="861.33" y="95.5" ></text>
+</g>
+<g >
+<title>_ZNSt10_Head_baseILm0EP5CacheLb0EE7_M_headERKS2_ (43,813,581 samples, 0.10%)</title><rect x="912.2" y="69" width="1.2" height="15.0" fill="rgb(239,159,38)" rx="2" ry="2" />
+<text  x="915.22" y="79.5" ></text>
+</g>
+<g >
+<title>_ZNSt7__cxx1115basic_stringbufIcSt11char_traitsIcESaIcEE7_M_syncEPcmm (87,831,901 samples, 0.20%)</title><rect x="718.5" y="165" width="2.4" height="15.0" fill="rgb(211,31,7)" rx="2" ry="2" />
+<text  x="721.47" y="175.5" ></text>
+</g>
+<g >
+<title>[unknown] (2,805,214,581 samples, 6.49%)</title><rect x="139.2" y="181" width="76.6" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="142.19" y="191.5" >[unknown]</text>
+</g>
+<g >
+<title>_ZNSt6localeC2Ev (43,913,686 samples, 0.10%)</title><rect x="725.7" y="149" width="1.2" height="15.0" fill="rgb(235,140,33)" rx="2" ry="2" />
+<text  x="728.66" y="159.5" ></text>
+</g>
+<g >
+<title>_ZNSi6sentryC2ERSib (131,842,779 samples, 0.31%)</title><rect x="986.4" y="165" width="3.6" height="15.0" fill="rgb(249,203,48)" rx="2" ry="2" />
+<text  x="989.39" y="175.5" ></text>
+</g>
+<g >
+<title>_ZSt3decRSt8ios_base (218,222,271 samples, 0.51%)</title><rect x="1141.6" y="181" width="5.9" height="15.0" fill="rgb(231,122,29)" rx="2" ry="2" />
+<text  x="1144.56" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNSt8ios_base7_M_initEv@plt (1,135,127,408 samples, 2.63%)</title><rect x="766.4" y="213" width="31.0" height="15.0" fill="rgb(221,77,18)" rx="2" ry="2" />
+<text  x="769.36" y="223.5" >_Z..</text>
+</g>
+<g >
+<title>_ZNSt8ios_base17_M_call_callbacksENS_5eventE@plt (87,853,834 samples, 0.20%)</title><rect x="1115.5" y="181" width="2.4" height="15.0" fill="rgb(245,185,44)" rx="2" ry="2" />
+<text  x="1118.54" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNSt6localeD1Ev@plt (87,654,803 samples, 0.20%)</title><rect x="29.1" y="181" width="2.4" height="15.0" fill="rgb(251,213,51)" rx="2" ry="2" />
+<text  x="32.13" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNSt10_Head_baseILm0EP5CacheLb0EE7_M_headERKS2_ (43,959,636 samples, 0.10%)</title><rect x="909.8" y="85" width="1.2" height="15.0" fill="rgb(239,159,38)" rx="2" ry="2" />
+<text  x="912.82" y="95.5" ></text>
+</g>
+<g >
+<title>_ZN5Cache14updateLineMissER4Linem (43,826,134 samples, 0.10%)</title><rect x="871.5" y="149" width="1.2" height="15.0" fill="rgb(251,213,50)" rx="2" ry="2" />
+<text  x="874.48" y="159.5" ></text>
+</g>
+<g >
+<title>[unknown] (87,859,964 samples, 0.20%)</title><rect x="724.5" y="165" width="2.4" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="727.46" y="175.5" ></text>
+</g>
+<g >
+<title>do_lookup_x (457,057,786 samples, 1.06%)</title><rect x="1173.9" y="213" width="12.5" height="15.0" fill="rgb(245,187,44)" rx="2" ry="2" />
+<text  x="1176.92" y="223.5" ></text>
+</g>
+<g >
+<title>_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE5emptyEv (43,259,697 samples, 0.10%)</title><rect x="993.6" y="181" width="1.2" height="15.0" fill="rgb(248,198,47)" rx="2" ry="2" />
+<text  x="996.59" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNK10__cxxabiv121__vmi_class_type_info12__do_dyncastElNS_17__class_type_info10__sub_kindEPKS1_PKvS4_S6_RNS1_16__dyncast_resultE (742,513,984 samples, 1.72%)</title><rect x="247.0" y="197" width="20.3" height="15.0" fill="rgb(239,160,38)" rx="2" ry="2" />
+<text  x="249.98" y="207.5" ></text>
+</g>
+<g >
+<title>_ZStaNRSt13_Ios_FmtflagsS_ (87,562,652 samples, 0.20%)</title><rect x="1018.7" y="133" width="2.4" height="15.0" fill="rgb(235,139,33)" rx="2" ry="2" />
+<text  x="1021.69" y="143.5" ></text>
+</g>
+<g >
+<title>_ZStanSt13_Ios_FmtflagsS_ (43,973,505 samples, 0.10%)</title><rect x="1019.9" y="117" width="1.2" height="15.0" fill="rgb(208,15,3)" rx="2" ry="2" />
+<text  x="1022.88" y="127.5" ></text>
+</g>
+<g >
+<title>_ZSt3minImERKT_S2_S2_ (87,314,990 samples, 0.20%)</title><rect x="896.6" y="149" width="2.4" height="15.0" fill="rgb(222,82,19)" rx="2" ry="2" />
+<text  x="899.64" y="159.5" ></text>
+</g>
+<g >
+<title>_ZNKSt19istreambuf_iteratorIcSt11char_traitsIcEE5equalERKS2_ (175,411,589 samples, 0.41%)</title><rect x="337.8" y="165" width="4.8" height="15.0" fill="rgb(221,75,18)" rx="2" ry="2" />
+<text  x="340.81" y="175.5" ></text>
+</g>
+<g >
+<title>_ZSt9has_facetISt7num_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEEEbRKSt6locale (87,777,236 samples, 0.20%)</title><rect x="54.3" y="181" width="2.4" height="15.0" fill="rgb(232,128,30)" rx="2" ry="2" />
+<text  x="57.30" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE9_M_appendEPKcm.isra.0 (87,895,111 samples, 0.20%)</title><rect x="315.1" y="165" width="2.4" height="15.0" fill="rgb(239,157,37)" rx="2" ry="2" />
+<text  x="318.11" y="175.5" ></text>
+</g>
+<g >
+<title>memcpy@plt (43,961,847 samples, 0.10%)</title><rect x="1188.8" y="213" width="1.2" height="15.0" fill="rgb(224,88,21)" rx="2" ry="2" />
+<text  x="1191.80" y="223.5" ></text>
+</g>
+<g >
+<title>_ZNSsD1Ev (175,575,644 samples, 0.41%)</title><rect x="692.2" y="165" width="4.7" height="15.0" fill="rgb(221,76,18)" rx="2" ry="2" />
+<text  x="695.15" y="175.5" ></text>
+</g>
+<g >
+<title>_ZNSt6vectorI4LineSaIS0_EE2atEm (43,924,385 samples, 0.10%)</title><rect x="895.4" y="149" width="1.2" height="15.0" fill="rgb(248,201,48)" rx="2" ry="2" />
+<text  x="898.44" y="159.5" ></text>
+</g>
+<g >
+<title>_ZSt3hexRSt8ios_base (1,798,803,598 samples, 4.16%)</title><rect x="1031.8" y="165" width="49.2" height="15.0" fill="rgb(220,69,16)" rx="2" ry="2" />
+<text  x="1034.84" y="175.5" >_ZSt..</text>
+</g>
+<g >
+<title>_ZNSt6localeD1Ev (43,931,979 samples, 0.10%)</title><rect x="1098.8" y="181" width="1.2" height="15.0" fill="rgb(235,140,33)" rx="2" ry="2" />
+<text  x="1101.81" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNSirsEPFRSt8ios_baseS0_E (2,806,929,048 samples, 6.50%)</title><rect x="1004.3" y="181" width="76.7" height="15.0" fill="rgb(216,53,12)" rx="2" ry="2" />
+<text  x="1007.31" y="191.5" >_ZNSirsE..</text>
+</g>
+<g >
+<title>_ZStorSt13_Ios_FmtflagsS_ (43,920,462 samples, 0.10%)</title><rect x="1025.9" y="117" width="1.2" height="15.0" fill="rgb(242,170,40)" rx="2" ry="2" />
+<text  x="1028.88" y="127.5" ></text>
+</g>
+<g >
+<title>_ZNSt9basic_iosIcSt11char_traitsIcEE4initEPSt15basic_streambufIcS1_E@plt (43,955,488 samples, 0.10%)</title><rect x="801.0" y="213" width="1.2" height="15.0" fill="rgb(225,92,22)" rx="2" ry="2" />
+<text  x="803.96" y="223.5" ></text>
+</g>
+<g >
+<title>_ZNKSt6vectorI4LineSaIS0_EE14_M_range_checkEm (86,297,359 samples, 0.20%)</title><rect x="867.9" y="117" width="2.4" height="15.0" fill="rgb(236,144,34)" rx="2" ry="2" />
+<text  x="870.92" y="127.5" ></text>
+</g>
+<g >
+<title>[unknown] (743,146,031 samples, 1.72%)</title><rect x="315.1" y="181" width="20.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="318.11" y="191.5" ></text>
+</g>
+<g >
+<title>_ZN5Cache6accessEmm (789,871,297 samples, 1.83%)</title><rect x="872.7" y="149" width="21.5" height="15.0" fill="rgb(252,217,52)" rx="2" ry="2" />
+<text  x="875.67" y="159.5" >_..</text>
+</g>
+<g >
+<title>_ZSt7getlineIcSt11char_traitsIcESaIcEERSt13basic_istreamIT_T0_ES7_RNSt7__cxx1112basic_stringIS4_S5_T1_EES4_ (436,242,634 samples, 1.01%)</title><rect x="317.5" y="165" width="11.9" height="15.0" fill="rgb(237,147,35)" rx="2" ry="2" />
+<text  x="320.51" y="175.5" ></text>
+</g>
+<g >
+<title>_ZNKSt10unique_ptrI5CacheSt14default_deleteIS0_EE3getEv (263,427,881 samples, 0.61%)</title><rect x="882.3" y="101" width="7.2" height="15.0" fill="rgb(208,16,3)" rx="2" ry="2" />
+<text  x="885.27" y="111.5" ></text>
+</g>
+<g >
+<title>_ZNSt6localeD1Ev (131,795,284 samples, 0.31%)</title><rect x="707.7" y="197" width="3.6" height="15.0" fill="rgb(235,140,33)" rx="2" ry="2" />
+<text  x="710.71" y="207.5" ></text>
+</g>
+<g >
+<title>_ZStcoSt13_Ios_Fmtflags (43,942,862 samples, 0.10%)</title><rect x="1022.3" y="133" width="1.2" height="15.0" fill="rgb(238,155,37)" rx="2" ry="2" />
+<text  x="1025.28" y="143.5" ></text>
+</g>
+<g >
+<title>_ZNSt11_Tuple_implILm0EJP5CacheSt14default_deleteIS0_EEE7_M_headERKS4_ (87,763,866 samples, 0.20%)</title><rect x="911.0" y="85" width="2.4" height="15.0" fill="rgb(229,114,27)" rx="2" ry="2" />
+<text  x="914.02" y="95.5" ></text>
+</g>
+<g >
+<title>_ZNSt11_Tuple_implILm0EJP5CacheSt14default_deleteIS0_EEE7_M_headERKS4_ (43,903,640 samples, 0.10%)</title><rect x="906.2" y="101" width="1.2" height="15.0" fill="rgb(229,114,27)" rx="2" ry="2" />
+<text  x="909.22" y="111.5" ></text>
+</g>
+<g >
+<title>_ZStoRRSt13_Ios_FmtflagsS_ (43,719,181 samples, 0.10%)</title><rect x="1079.8" y="149" width="1.2" height="15.0" fill="rgb(219,64,15)" rx="2" ry="2" />
+<text  x="1082.77" y="159.5" ></text>
+</g>
+<g >
+<title>_ZNSt11_Tuple_implILm0EJP5CacheSt14default_deleteIS0_EEE7_M_headERKS4_ (43,798,724 samples, 0.10%)</title><rect x="860.7" y="53" width="1.2" height="15.0" fill="rgb(229,114,27)" rx="2" ry="2" />
+<text  x="863.73" y="63.5" ></text>
+</g>
+<g >
+<title>_ZSt3getILm0EJP5CacheSt14default_deleteIS0_EEERKNSt13tuple_elementIXT_ESt5tupleIJDpT0_EEE4typeERKS8_ (131,801,159 samples, 0.31%)</title><rect x="883.5" y="69" width="3.6" height="15.0" fill="rgb(205,3,0)" rx="2" ry="2" />
+<text  x="886.46" y="79.5" ></text>
+</g>
+<g >
+<title>_ZStrsIcSt11char_traitsIcEERSt13basic_istreamIT_T0_ES6_RS3_ (131,611,542 samples, 0.30%)</title><rect x="1153.5" y="181" width="3.6" height="15.0" fill="rgb(217,56,13)" rx="2" ry="2" />
+<text  x="1156.52" y="191.5" ></text>
+</g>
+<g >
+<title>_ZSt9has_facetISt7num_putIcSt19ostreambuf_iteratorIcSt11char_traitsIcEEEEbRKSt6locale (261,343,620 samples, 0.60%)</title><rect x="59.1" y="181" width="7.1" height="15.0" fill="rgb(232,127,30)" rx="2" ry="2" />
+<text  x="62.10" y="191.5" ></text>
+</g>
+<g >
+<title>_ZN5Cache10accessLineEm (1,704,606,521 samples, 3.95%)</title><rect x="824.9" y="149" width="46.6" height="15.0" fill="rgb(246,190,45)" rx="2" ry="2" />
+<text  x="827.93" y="159.5" >_ZN5..</text>
+</g>
+<g >
+<title>_ZN9CacheNone13getVictimLineEm (262,246,029 samples, 0.61%)</title><rect x="844.0" y="133" width="7.2" height="15.0" fill="rgb(238,155,37)" rx="2" ry="2" />
+<text  x="846.99" y="143.5" ></text>
+</g>
+<g >
+<title>_ZNSt6localeD1Ev (43,865,299 samples, 0.10%)</title><rect x="27.9" y="181" width="1.2" height="15.0" fill="rgb(235,140,33)" rx="2" ry="2" />
+<text  x="30.93" y="191.5" ></text>
+</g>
+<g >
+<title>__dynamic_cast (1,184,341,698 samples, 2.74%)</title><rect x="183.5" y="165" width="32.3" height="15.0" fill="rgb(227,102,24)" rx="2" ry="2" />
+<text  x="186.46" y="175.5" >__..</text>
+</g>
+<g >
+<title>_ZSt7getlineIcSt11char_traitsIcESaIcEERSt13basic_istreamIT_T0_ES7_RNSt7__cxx1112basic_stringIS4_S5_T1_EE@plt (43,916,652 samples, 0.10%)</title><rect x="1149.9" y="181" width="1.2" height="15.0" fill="rgb(238,156,37)" rx="2" ry="2" />
+<text  x="1152.92" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNKSt10unique_ptrI5CacheSt14default_deleteIS0_EE3getEv (87,382,933 samples, 0.20%)</title><rect x="853.5" y="133" width="2.4" height="15.0" fill="rgb(208,16,3)" rx="2" ry="2" />
+<text  x="856.55" y="143.5" ></text>
+</g>
+<g >
+<title>cfree@GLIBC_2.2.5 (43,962,609 samples, 0.10%)</title><rect x="1172.7" y="213" width="1.2" height="15.0" fill="rgb(233,131,31)" rx="2" ry="2" />
+<text  x="1175.72" y="223.5" ></text>
+</g>
+<g >
+<title>_ZStcoSt13_Ios_Fmtflags (43,977,337 samples, 0.10%)</title><rect x="1078.6" y="149" width="1.2" height="15.0" fill="rgb(238,155,37)" rx="2" ry="2" />
+<text  x="1081.57" y="159.5" ></text>
+</g>
+<g >
+<title>_ZNKSt15__uniq_ptr_implI5CacheSt14default_deleteIS0_EE6_M_ptrEv (175,352,359 samples, 0.41%)</title><rect x="857.1" y="101" width="4.8" height="15.0" fill="rgb(253,223,53)" rx="2" ry="2" />
+<text  x="860.13" y="111.5" ></text>
+</g>
+<g >
+<title>_ZStoRRSt13_Ios_FmtflagsS_ (131,827,771 samples, 0.31%)</title><rect x="1023.5" y="133" width="3.6" height="15.0" fill="rgb(219,64,15)" rx="2" ry="2" />
+<text  x="1026.48" y="143.5" ></text>
+</g>
+<g >
+<title>_ZNSt13basic_filebufIcSt11char_traitsIcEED0Ev (743,146,031 samples, 1.72%)</title><rect x="315.1" y="197" width="20.3" height="15.0" fill="rgb(253,222,53)" rx="2" ry="2" />
+<text  x="318.11" y="207.5" ></text>
+</g>
+<g >
+<title>_ZStaNRSt13_Ios_FmtflagsS_ (43,916,119 samples, 0.10%)</title><rect x="1027.1" y="149" width="1.2" height="15.0" fill="rgb(235,139,33)" rx="2" ry="2" />
+<text  x="1030.08" y="159.5" ></text>
+</g>
+<g >
+<title>_ZSt9has_facetISt5ctypeIcEEbRKSt6locale (219,580,712 samples, 0.51%)</title><rect x="48.3" y="181" width="6.0" height="15.0" fill="rgb(221,77,18)" rx="2" ry="2" />
+<text  x="51.30" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNKSt15__uniq_ptr_implI5CacheSt14default_deleteIS0_EE6_M_ptrEv (85,680,191 samples, 0.20%)</title><rect x="915.8" y="149" width="2.3" height="15.0" fill="rgb(253,223,53)" rx="2" ry="2" />
+<text  x="918.81" y="159.5" ></text>
+</g>
+<g >
+<title>[unknown] (13,194,782,048 samples, 30.54%)</title><rect x="337.8" y="181" width="360.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="340.81" y="191.5" >[unknown]</text>
+</g>
+<g >
+<title>_ZSt3getILm0EJP5CacheSt14default_deleteIS0_EEERKNSt13tuple_elementIXT_ESt5tupleIJDpT0_EEE4typeERKS8_ (87,760,426 samples, 0.20%)</title><rect x="887.1" y="85" width="2.4" height="15.0" fill="rgb(205,3,0)" rx="2" ry="2" />
+<text  x="890.06" y="95.5" ></text>
+</g>
+<g >
+<title>_ZNSi10_M_extractImEERSiRT_ (43,964,418 samples, 0.10%)</title><rect x="996.0" y="181" width="1.2" height="15.0" fill="rgb(222,80,19)" rx="2" ry="2" />
+<text  x="998.95" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNKSt19istreambuf_iteratorIcSt11char_traitsIcEE5equalERKS2_ (218,206,009 samples, 0.51%)</title><rect x="712.5" y="149" width="6.0" height="15.0" fill="rgb(221,75,18)" rx="2" ry="2" />
+<text  x="715.51" y="159.5" ></text>
+</g>
+<g >
+<title>__dynamic_cast@plt (219,695,520 samples, 0.51%)</title><rect x="133.2" y="181" width="6.0" height="15.0" fill="rgb(243,176,42)" rx="2" ry="2" />
+<text  x="136.19" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNSt6vectorI4LineSaIS0_EE2atEm (87,743,918 samples, 0.20%)</title><rect x="889.5" y="117" width="2.4" height="15.0" fill="rgb(248,201,48)" rx="2" ry="2" />
+<text  x="892.46" y="127.5" ></text>
+</g>
+<g >
+<title>_ZNSi10_M_extractImEERSiRT_ (1,051,834,823 samples, 2.43%)</title><rect x="955.3" y="165" width="28.7" height="15.0" fill="rgb(222,80,19)" rx="2" ry="2" />
+<text  x="958.27" y="175.5" >_Z..</text>
+</g>
+<g >
+<title>_ZNSt7__cxx1115basic_stringbufIcSt11char_traitsIcESaIcEED0Ev (393,756,812 samples, 0.91%)</title><rect x="712.5" y="197" width="10.8" height="15.0" fill="rgb(219,67,16)" rx="2" ry="2" />
+<text  x="715.51" y="207.5" ></text>
+</g>
+<g >
+<title>_ZNKSt6locale2id5_M_idEv (349,177,806 samples, 0.81%)</title><rect x="10.0" y="181" width="9.5" height="15.0" fill="rgb(218,60,14)" rx="2" ry="2" />
+<text  x="13.00" y="191.5" ></text>
+</g>
+<g >
+<title>_ZN5Cache10accessLineEm (614,515,960 samples, 1.42%)</title><rect x="875.1" y="133" width="16.8" height="15.0" fill="rgb(246,190,45)" rx="2" ry="2" />
+<text  x="878.07" y="143.5" ></text>
+</g>
+<g >
+<title>_ZNSt8ios_base20_M_dispose_callbacksEv (426,830,874 samples, 0.99%)</title><rect x="1117.9" y="181" width="11.7" height="15.0" fill="rgb(233,128,30)" rx="2" ry="2" />
+<text  x="1120.94" y="191.5" ></text>
+</g>
+<g >
+<title>_Znwm (43,936,327 samples, 0.10%)</title><rect x="802.2" y="213" width="1.2" height="15.0" fill="rgb(235,138,33)" rx="2" ry="2" />
+<text  x="805.16" y="223.5" ></text>
+</g>
+<g >
+<title>[unknown] (393,756,812 samples, 0.91%)</title><rect x="712.5" y="181" width="10.8" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="715.51" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNK5Cache22getAddrAccessLineStartEm (43,856,251 samples, 0.10%)</title><rect x="891.9" y="117" width="1.2" height="15.0" fill="rgb(235,141,33)" rx="2" ry="2" />
+<text  x="894.86" y="127.5" ></text>
+</g>
+<g >
+<title>all (43,208,674,520 samples, 100%)</title><rect x="10.0" y="245" width="1180.0" height="15.0" fill="rgb(213,39,9)" rx="2" ry="2" />
+<text  x="13.00" y="255.5" ></text>
+</g>
+<g >
+<title>_ZSt9has_facetISt7num_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEEEbRKSt6locale@plt (87,878,848 samples, 0.20%)</title><rect x="56.7" y="181" width="2.4" height="15.0" fill="rgb(248,202,48)" rx="2" ry="2" />
+<text  x="59.70" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNKSt19istreambuf_iteratorIcSt11char_traitsIcEE6_M_getEv (263,587,484 samples, 0.61%)</title><rect x="342.6" y="165" width="7.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="345.60" y="175.5" ></text>
+</g>
+<g >
+<title>__memmove_evex_unaligned_erms (43,907,973 samples, 0.10%)</title><rect x="1170.3" y="213" width="1.2" height="15.0" fill="rgb(226,100,24)" rx="2" ry="2" />
+<text  x="1173.31" y="223.5" ></text>
+</g>
+<g >
+<title>_ZNSt8ios_base4setfESt13_Ios_FmtflagsS0_ (1,273,643,663 samples, 2.95%)</title><rect x="1037.8" y="149" width="34.8" height="15.0" fill="rgb(227,104,25)" rx="2" ry="2" />
+<text  x="1040.79" y="159.5" >_Z..</text>
+</g>
+<g >
+<title>_ZNSt8ios_base7_M_initEv (43,947,110 samples, 0.10%)</title><rect x="765.2" y="213" width="1.2" height="15.0" fill="rgb(205,3,0)" rx="2" ry="2" />
+<text  x="768.16" y="223.5" ></text>
+</g>
+<g >
+<title>[unknown] (87,925,630 samples, 0.20%)</title><rect x="335.4" y="181" width="2.4" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="338.41" y="191.5" ></text>
+</g>
+<g >
+<title>_ZSt9use_facetISt7num_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEEERKT_RKSt6locale@plt (43,717,074 samples, 0.10%)</title><rect x="77.0" y="181" width="1.2" height="15.0" fill="rgb(251,214,51)" rx="2" ry="2" />
+<text  x="80.00" y="191.5" ></text>
+</g>
+<g >
+<title>main (13,436,782,315 samples, 31.10%)</title><rect x="803.4" y="197" width="366.9" height="15.0" fill="rgb(243,179,42)" rx="2" ry="2" />
+<text  x="806.36" y="207.5" >main</text>
+</g>
+<g >
+<title>memchr@plt (43,726,379 samples, 0.10%)</title><rect x="334.2" y="165" width="1.2" height="15.0" fill="rgb(221,74,17)" rx="2" ry="2" />
+<text  x="337.21" y="175.5" ></text>
+</g>
+<g >
+<title>_ZNSt6localeC1Ev@plt (43,946,278 samples, 0.10%)</title><rect x="724.5" y="149" width="1.2" height="15.0" fill="rgb(207,13,3)" rx="2" ry="2" />
+<text  x="727.46" y="159.5" ></text>
+</g>
+<g >
+<title>_ZNSt7__cxx1115basic_stringbufIcSt11char_traitsIcESaIcEE7_M_syncEPcmm@plt (87,835,474 samples, 0.20%)</title><rect x="756.8" y="213" width="2.4" height="15.0" fill="rgb(227,105,25)" rx="2" ry="2" />
+<text  x="759.78" y="223.5" ></text>
+</g>
+<g >
+<title>_ZNSt8ios_baseD2Ev@plt (43,965,750 samples, 0.10%)</title><rect x="1140.4" y="181" width="1.2" height="15.0" fill="rgb(206,5,1)" rx="2" ry="2" />
+<text  x="1143.36" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNK10__cxxabiv120__si_class_type_info12__do_dyncastElNS_17__class_type_info10__sub_kindEPKS1_PKvS4_S6_RNS1_16__dyncast_resultE (1,620,872,883 samples, 3.75%)</title><rect x="139.2" y="165" width="44.3" height="15.0" fill="rgb(219,68,16)" rx="2" ry="2" />
+<text  x="142.19" y="175.5" >_ZNK..</text>
+</g>
+<g >
+<title>_ZNKSt15__uniq_ptr_implI5CacheSt14default_deleteIS0_EE6_M_ptrEv (175,667,455 samples, 0.41%)</title><rect x="882.3" y="85" width="4.8" height="15.0" fill="rgb(253,223,53)" rx="2" ry="2" />
+<text  x="885.27" y="95.5" ></text>
+</g>
+<g >
+<title>_ZNSt14basic_ifstreamIcSt11char_traitsIcEED0Ev (87,925,630 samples, 0.20%)</title><rect x="335.4" y="197" width="2.4" height="15.0" fill="rgb(232,128,30)" rx="2" ry="2" />
+<text  x="338.41" y="207.5" ></text>
+</g>
+<g >
+<title>_ZStanSt13_Ios_FmtflagsS_ (42,559,125 samples, 0.10%)</title><rect x="1028.3" y="149" width="1.1" height="15.0" fill="rgb(208,15,3)" rx="2" ry="2" />
+<text  x="1031.28" y="159.5" ></text>
+</g>
+<g >
+<title>_ZNSt6locale13_S_initializeEv (350,242,598 samples, 0.81%)</title><rect x="698.1" y="197" width="9.6" height="15.0" fill="rgb(243,178,42)" rx="2" ry="2" />
+<text  x="701.15" y="207.5" ></text>
+</g>
+<g >
+<title>_ZNSt9basic_iosIcSt11char_traitsIcEE15_M_cache_localeERKSt6locale (263,522,311 samples, 0.61%)</title><rect x="41.1" y="181" width="7.2" height="15.0" fill="rgb(251,215,51)" rx="2" ry="2" />
+<text  x="44.11" y="191.5" ></text>
+</g>
+<g >
+<title>_ZSt9use_facetISt5ctypeIcEERKT_RKSt6locale (87,225,321 samples, 0.20%)</title><rect x="67.4" y="181" width="2.4" height="15.0" fill="rgb(224,89,21)" rx="2" ry="2" />
+<text  x="70.43" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNSt8ios_baseD1Ev (87,925,756 samples, 0.20%)</title><rect x="1138.0" y="181" width="2.4" height="15.0" fill="rgb(246,191,45)" rx="2" ry="2" />
+<text  x="1140.96" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNSt6localeaSERKS_ (219,238,183 samples, 0.51%)</title><rect x="31.5" y="181" width="6.0" height="15.0" fill="rgb(226,99,23)" rx="2" ry="2" />
+<text  x="34.52" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNKSt6vectorI4LineSaIS0_EE14_M_range_checkEm (43,969,511 samples, 0.10%)</title><rect x="847.6" y="117" width="1.2" height="15.0" fill="rgb(236,144,34)" rx="2" ry="2" />
+<text  x="850.59" y="127.5" ></text>
+</g>
+<g >
+<title>__strcmp_evex (700,649,240 samples, 1.62%)</title><rect x="726.9" y="197" width="19.1" height="15.0" fill="rgb(234,134,32)" rx="2" ry="2" />
+<text  x="729.87" y="207.5" ></text>
+</g>
+<g >
+<title>_ZNSt6vectorI4LineSaIS0_EE2atEm (349,838,134 samples, 0.81%)</title><rect x="861.9" y="133" width="9.6" height="15.0" fill="rgb(248,201,48)" rx="2" ry="2" />
+<text  x="864.92" y="143.5" ></text>
+</g>
+<g >
+<title>_ZNSi6sentryC2ERSib (1,620,638,528 samples, 3.75%)</title><rect x="270.9" y="197" width="44.2" height="15.0" fill="rgb(249,203,48)" rx="2" ry="2" />
+<text  x="273.85" y="207.5" >_ZNS..</text>
+</g>
+<g >
+<title>[unknown] (4,730,697,267 samples, 10.95%)</title><rect x="10.0" y="197" width="129.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="13.00" y="207.5" >[unknown]</text>
+</g>
+<g >
+<title>_ZNSt7__cxx1119basic_istringstreamIcSt11char_traitsIcESaIcEEC1ERKNS_12basic_stringIcS2_S3_EESt13_Ios_Openmode (218,959,445 samples, 0.51%)</title><rect x="759.2" y="213" width="6.0" height="15.0" fill="rgb(227,104,24)" rx="2" ry="2" />
+<text  x="762.18" y="223.5" ></text>
+</g>
+<g >
+<title>_ZNSt6localeC2Ev (217,446,738 samples, 0.50%)</title><rect x="1092.9" y="181" width="5.9" height="15.0" fill="rgb(235,140,33)" rx="2" ry="2" />
+<text  x="1095.87" y="191.5" ></text>
+</g>
+<g >
+<title>_ZSt9use_facetISt5ctypeIcEERKT_RKSt6locale@plt (87,168,827 samples, 0.20%)</title><rect x="69.8" y="181" width="2.4" height="15.0" fill="rgb(240,163,39)" rx="2" ry="2" />
+<text  x="72.82" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNSt8ios_baseC2Ev (263,461,939 samples, 0.61%)</title><rect x="1129.6" y="181" width="7.2" height="15.0" fill="rgb(246,191,45)" rx="2" ry="2" />
+<text  x="1132.60" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNSirsEPFRSt8ios_baseS0_E@plt (87,126,246 samples, 0.20%)</title><rect x="1081.0" y="181" width="2.3" height="15.0" fill="rgb(232,126,30)" rx="2" ry="2" />
+<text  x="1083.96" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNSt6locale13_S_initializeEv (175,245,963 samples, 0.41%)</title><rect x="1086.9" y="181" width="4.8" height="15.0" fill="rgb(243,178,42)" rx="2" ry="2" />
+<text  x="1089.88" y="191.5" ></text>
+</g>
+<g >
+<title>__libc_start_call_main (13,436,782,315 samples, 31.10%)</title><rect x="803.4" y="213" width="366.9" height="15.0" fill="rgb(210,26,6)" rx="2" ry="2" />
+<text  x="806.36" y="223.5" >__libc_start_call_main</text>
+</g>
+<g >
+<title>_ZTv0_n24_NSt7__cxx1119basic_istringstreamIcSt11char_traitsIcESaIcEED0Ev (87,859,964 samples, 0.20%)</title><rect x="724.5" y="197" width="2.4" height="15.0" fill="rgb(239,158,37)" rx="2" ry="2" />
+<text  x="727.46" y="207.5" ></text>
+</g>
+<g >
+<title>_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE9_M_appendEPKcm.isra.0 (87,798,024 samples, 0.20%)</title><rect x="754.4" y="213" width="2.4" height="15.0" fill="rgb(239,157,37)" rx="2" ry="2" />
+<text  x="757.38" y="223.5" ></text>
+</g>
+<g >
+<title>_ZNKSt10unique_ptrI5CacheSt14default_deleteIS0_EE3getEv (43,970,861 samples, 0.10%)</title><rect x="879.9" y="117" width="1.2" height="15.0" fill="rgb(208,16,3)" rx="2" ry="2" />
+<text  x="882.87" y="127.5" ></text>
+</g>
+<g >
+<title>_ZNSi6sentryC1ERSib@plt (87,715,329 samples, 0.20%)</title><rect x="984.0" y="165" width="2.4" height="15.0" fill="rgb(221,76,18)" rx="2" ry="2" />
+<text  x="987.00" y="175.5" ></text>
+</g>
+<g >
+<title>_ZNSt6localeC2Ev (131,800,778 samples, 0.31%)</title><rect x="24.3" y="181" width="3.6" height="15.0" fill="rgb(235,140,33)" rx="2" ry="2" />
+<text  x="27.33" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNKSt6locale2id5_M_idEv (87,867,617 samples, 0.20%)</title><rect x="934.9" y="165" width="2.4" height="15.0" fill="rgb(218,60,14)" rx="2" ry="2" />
+<text  x="937.93" y="175.5" ></text>
+</g>
+<g >
+<title>_ZNKSt10unique_ptrI5CacheSt14default_deleteIS0_EE3getEv (219,236,873 samples, 0.51%)</title><rect x="855.9" y="117" width="6.0" height="15.0" fill="rgb(208,16,3)" rx="2" ry="2" />
+<text  x="858.94" y="127.5" ></text>
+</g>
+<g >
+<title>_ZNKSt10unique_ptrI5CacheSt14default_deleteIS0_EEcvbEv (219,236,873 samples, 0.51%)</title><rect x="855.9" y="133" width="6.0" height="15.0" fill="rgb(220,70,16)" rx="2" ry="2" />
+<text  x="858.94" y="143.5" ></text>
+</g>
+<g >
+<title>_ZStcoSt13_Ios_Fmtflags (87,874,358 samples, 0.20%)</title><rect x="1029.4" y="149" width="2.4" height="15.0" fill="rgb(238,155,37)" rx="2" ry="2" />
+<text  x="1032.44" y="159.5" ></text>
+</g>
+<g >
+<title>__dynamic_cast (526,875,188 samples, 1.22%)</title><rect x="232.6" y="165" width="14.4" height="15.0" fill="rgb(227,102,24)" rx="2" ry="2" />
+<text  x="235.59" y="175.5" ></text>
+</g>
+<g >
+<title>_ZdlPv@plt (43,948,384 samples, 0.10%)</title><rect x="1157.1" y="181" width="1.2" height="15.0" fill="rgb(211,31,7)" rx="2" ry="2" />
+<text  x="1160.11" y="191.5" ></text>
+</g>
+<g >
+<title>_ZSt7getlineIcSt11char_traitsIcESaIcEERSt13basic_istreamIT_T0_ES7_RNSt7__cxx1112basic_stringIS4_S5_T1_EES4_ (87,835,281 samples, 0.20%)</title><rect x="1151.1" y="181" width="2.4" height="15.0" fill="rgb(237,147,35)" rx="2" ry="2" />
+<text  x="1154.12" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNKSt7num_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE14_M_extract_intImEES3_S3_S3_RSt8ios_baseRSt12_Ios_IostateRT_ (12,536,298,552 samples, 29.01%)</title><rect x="349.8" y="165" width="342.4" height="15.0" fill="rgb(254,225,53)" rx="2" ry="2" />
+<text  x="352.80" y="175.5" >_ZNKSt7num_getIcSt19istreambuf_iteratorIcSt11c..</text>
+</g>
+<g >
+<title>[unknown] (218,206,009 samples, 0.51%)</title><rect x="712.5" y="165" width="6.0" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="715.51" y="175.5" ></text>
+</g>
+<g >
+<title>_ZStanSt13_Ios_FmtflagsS_ (87,810,028 samples, 0.20%)</title><rect x="1058.2" y="117" width="2.4" height="15.0" fill="rgb(208,15,3)" rx="2" ry="2" />
+<text  x="1061.21" y="127.5" ></text>
+</g>
+<g >
+<title>_ZNK10__cxxabiv121__vmi_class_type_info12__do_dyncastElNS_17__class_type_info10__sub_kindEPKS1_PKvS4_S6_RNS1_16__dyncast_resultE (614,757,803 samples, 1.42%)</title><rect x="215.8" y="165" width="16.8" height="15.0" fill="rgb(239,160,38)" rx="2" ry="2" />
+<text  x="218.80" y="175.5" ></text>
+</g>
+<g >
+<title>[unknown] (27,257,518,588 samples, 63.08%)</title><rect x="10.0" y="213" width="744.4" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="13.00" y="223.5" >[unknown]</text>
+</g>
+<g >
+<title>_ZSt12__get_helperILm0EP5CacheJSt14default_deleteIS0_EEERKT0_RKSt11_Tuple_implIXT_EJS4_DpT1_EE (131,801,159 samples, 0.31%)</title><rect x="883.5" y="53" width="3.6" height="15.0" fill="rgb(211,28,6)" rx="2" ry="2" />
+<text  x="886.46" y="63.5" ></text>
+</g>
+<g >
+<title>__dynamic_cast (1,794,778,674 samples, 4.15%)</title><rect x="84.2" y="181" width="49.0" height="15.0" fill="rgb(227,102,24)" rx="2" ry="2" />
+<text  x="87.18" y="191.5" >__dy..</text>
+</g>
+<g >
+<title>_ZNKSt19istreambuf_iteratorIcSt11char_traitsIcEE5equalERKS2_ (131,747,573 samples, 0.30%)</title><rect x="267.3" y="197" width="3.6" height="15.0" fill="rgb(221,75,18)" rx="2" ry="2" />
+<text  x="270.26" y="207.5" ></text>
+</g>
+<g >
+<title>_ZNSt8ios_base7_M_initEv (131,830,087 samples, 0.31%)</title><rect x="37.5" y="181" width="3.6" height="15.0" fill="rgb(205,3,0)" rx="2" ry="2" />
+<text  x="40.51" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNKSt6locale2id5_M_idEv@plt (175,495,794 samples, 0.41%)</title><rect x="19.5" y="181" width="4.8" height="15.0" fill="rgb(234,133,32)" rx="2" ry="2" />
+<text  x="22.54" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNSt9basic_iosIcSt11char_traitsIcEE4initEPSt15basic_streambufIcS1_E (131,865,480 samples, 0.31%)</title><rect x="797.4" y="213" width="3.6" height="15.0" fill="rgb(209,18,4)" rx="2" ry="2" />
+<text  x="800.36" y="223.5" ></text>
+</g>
+<g >
+<title>_ZNKSt15__uniq_ptr_implI5CacheSt14default_deleteIS0_EE6_M_ptrEv (351,400,743 samples, 0.81%)</title><rect x="903.8" y="133" width="9.6" height="15.0" fill="rgb(253,223,53)" rx="2" ry="2" />
+<text  x="906.82" y="143.5" ></text>
+</g>
+<g >
+<title>_ZSt3getILm0EJP5CacheSt14default_deleteIS0_EEERKNSt13tuple_elementIXT_ESt5tupleIJDpT0_EEE4typeERKS8_ (87,594,391 samples, 0.20%)</title><rect x="913.4" y="133" width="2.4" height="15.0" fill="rgb(205,3,0)" rx="2" ry="2" />
+<text  x="916.41" y="143.5" ></text>
+</g>
+<g >
+<title>_ZSt9use_facetISt7num_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEEERKT_RKSt6locale (175,836,054 samples, 0.41%)</title><rect x="72.2" y="181" width="4.8" height="15.0" fill="rgb(235,141,33)" rx="2" ry="2" />
+<text  x="75.20" y="191.5" ></text>
+</g>
+<g >
+<title>malloc (87,737,463 samples, 0.20%)</title><rect x="1186.4" y="213" width="2.4" height="15.0" fill="rgb(230,119,28)" rx="2" ry="2" />
+<text  x="1189.40" y="223.5" ></text>
+</g>
+<g >
+<title>_ZNSt16__numpunct_cacheIcED0Ev (13,194,782,048 samples, 30.54%)</title><rect x="337.8" y="197" width="360.3" height="15.0" fill="rgb(229,111,26)" rx="2" ry="2" />
+<text  x="340.81" y="207.5" >_ZNSt16__numpunct_cacheIcED0Ev</text>
+</g>
+<g >
+<title>_ZNKSt6vectorI4LineSaIS0_EE4sizeEv (43,908,064 samples, 0.10%)</title><rect x="870.3" y="117" width="1.2" height="15.0" fill="rgb(207,11,2)" rx="2" ry="2" />
+<text  x="873.28" y="127.5" ></text>
+</g>
+<g >
+<title>strcmp@plt (43,854,303 samples, 0.10%)</title><rect x="753.2" y="197" width="1.2" height="15.0" fill="rgb(233,132,31)" rx="2" ry="2" />
+<text  x="756.19" y="207.5" ></text>
+</g>
+<g >
+<title>_ZNSt11_Tuple_implILm0EJP5CacheSt14default_deleteIS0_EEE7_M_headERKS4_ (87,842,496 samples, 0.20%)</title><rect x="884.7" y="37" width="2.4" height="15.0" fill="rgb(229,114,27)" rx="2" ry="2" />
+<text  x="887.66" y="47.5" ></text>
+</g>
+<g >
+<title>_ZNKSt9basic_iosIcSt11char_traitsIcEEcvbEv (43,324,070 samples, 0.10%)</title><rect x="994.8" y="181" width="1.2" height="15.0" fill="rgb(207,13,3)" rx="2" ry="2" />
+<text  x="997.77" y="191.5" ></text>
+</g>
+<g >
+<title>_ZNSirsERm@plt (41,912,828 samples, 0.10%)</title><rect x="1085.7" y="181" width="1.2" height="15.0" fill="rgb(207,10,2)" rx="2" ry="2" />
+<text  x="1088.74" y="191.5" ></text>
+</g>
+<g >
+<title>_ZN5Cache6accessEmm (3,064,462,822 samples, 7.09%)</title><rect x="815.3" y="165" width="83.7" height="15.0" fill="rgb(252,217,52)" rx="2" ry="2" />
+<text  x="818.34" y="175.5" >_ZN5Cache..</text>
+</g>
+<g >
+<title>_ZNSirsERm (87,799,150 samples, 0.20%)</title><rect x="1083.3" y="181" width="2.4" height="15.0" fill="rgb(241,166,39)" rx="2" ry="2" />
+<text  x="1086.34" y="191.5" ></text>
+</g>
+</g>
+</svg>
